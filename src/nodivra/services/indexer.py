@@ -317,10 +317,6 @@ class _RelocationCancelledError(Exception):
     """索引の移動が取り消され、トランザクションを戻す必要がある。"""
 
 
-class _ContentExtractionIncompleteError(RuntimeError):
-    """内容抽出に未処理が残り、ルートを検索可能として公開できない。"""
-
-
 def _path_identity(path: str) -> str:
     """このOSで同じ実体を指すパスの綴りをそろえる（区切りの違いと、Windows では大文字小文字）。
 
@@ -474,7 +470,7 @@ class RootRefreshSummary:
     root: str
     status: str  # done / cancelled / error
     file_count: int = 0
-    extracted: int = 0
+    extracted: int = 0  # 内容を取り込めたファイル数（読めなかったものは含まない）
     error_count: int = 0  # 走査中に開けなかったフォルダ数
     skipped_count: int = 0  # P1-a: クイック更新でmtime不変のため列挙しなかったフォルダ数
     content_complete: bool = True  # 内容索引を最後まで処理できたか
@@ -1149,12 +1145,9 @@ class Indexer:
             content_available = content_enabled and bool(index_settings.content_extensions)
             content_started = time.monotonic()
             if content_enabled and not cancel.is_cancelled():
-                try:
-                    extracted = self._content_phase(
-                        conn, snapshot.root, root_id, index_settings, cancel, on_progress
-                    )
-                except _ContentExtractionIncompleteError:
-                    content_complete = False
+                extracted, content_complete = self._content_phase(
+                    conn, snapshot.root, root_id, index_settings, cancel, on_progress
+                )
             elif not content_enabled and not cancel.is_cancelled():
                 self._clear_root_content(conn, root_id, cancel)
                 content_complete = False
@@ -1898,15 +1891,16 @@ class Indexer:
         index_settings: IndexSettings,
         cancel: CancelToken,
         on_progress: OnProgress,
-    ) -> int:
+    ) -> tuple[int, bool]:
+        """内容を抽出して索引へ入れる。返り値は (抽出できた件数, 未処理や失敗が残っていないか)。"""
         exts = {e.lower().lstrip(".") for e in index_settings.content_extensions}
         max_bytes = index_settings.max_file_mb * 1024 * 1024
         if not self._sync_content_policy(
             conn, root, root_id, exts, max_bytes, cancel, on_progress
         ):
-            return 0
+            return 0, False
         if not exts:
-            return 0
+            return 0, True
         workers = max(1, index_settings.extraction_workers)
         network_gate = network_throttle.get_gate(root)
         # A process worker cannot share the in-memory per-host gate.  For a
@@ -1914,7 +1908,7 @@ class Indexer:
         # encloses the actual read and stays held if that I/O cannot stop.
         use_processes = workers > 1 and network_gate is None
 
-        processed, fallback_to_threads, complete = self._extract_pass(
+        extracted, fallback_to_threads, complete = self._extract_pass(
             conn,
             root,
             root_id,
@@ -1940,24 +1934,22 @@ class Indexer:
                 gate=network_gate,
                 use_processes=False,
             )
-            processed += more
+            extracted += more
 
-        if not complete and not cancel.is_cancelled():
-            raise _ContentExtractionIncompleteError(
-                "内容抽出を完了できませんでした。未処理分は次回更新で再実行されます。"
-            )
+        if not complete:
+            return extracted, False  # 未処理分は次回更新で再実行する
 
         if (
             index_settings.optimize_fts_after_update
-            and processed >= FTS_OPTIMIZE_MIN
+            and extracted >= FTS_OPTIMIZE_MIN
             and not cancel.is_cancelled()
         ):
             on_progress(
                 {
                     "phase": "content",
                     "root": root,
-                    "done": processed,
-                    "total": processed,
+                    "done": extracted,
+                    "total": extracted,
                     "current": "全文インデックスを最適化中...",
                 }
             )
@@ -1980,11 +1972,7 @@ class Indexer:
             "AND content_status IN ('FAILED', 'TRUNCATED', 'SKIPPED') LIMIT 1",
             (root_id,),
         ).fetchone()
-        if incomplete is not None and not cancel.is_cancelled():
-            raise _ContentExtractionIncompleteError(
-                "抽出失敗または上限による省略が残っています。"
-            )
-        return processed
+        return extracted, incomplete is None
 
     def _sync_content_policy(
         self,
@@ -2098,7 +2086,7 @@ class Indexer:
         gate: AdaptiveGate | None,
         use_processes: bool,
     ) -> tuple[int, bool, bool]:
-        """未処理候補を抽出する。返り値は (処理件数, プール故障, 完了)。
+        """未処理候補を抽出する。返り値は (抽出できた件数, プール故障, 完了)。
 
         候補の `file_id` を、パスの開始時に 1 回の `INSERT ... SELECT` で TEMP 表
         （`content_candidates`）へ集め、以降はその表を主キー順に 1 件ずつ取る（R6、`Q-42`）。
@@ -2211,12 +2199,13 @@ class Indexer:
             last_file_id = rows[-1]["file_id"]
             return [(row["file_id"], row["path"], row["ext"], row["mtime"]) for row in rows]
 
-        processed = 0
+        processed = 0  # 進捗用。読めなかったものも含む
+        extracted = 0
         pending_writes: list[tuple[int, float, str, str | None, str | None]] = []
         last_progress = time.monotonic()
 
         def flush() -> None:
-            nonlocal pending_writes
+            nonlocal pending_writes, extracted
             if not pending_writes:
                 return
             # phase="write" は scan_entries->files のDB反映専用の別バーが使う（W1/W2）。
@@ -2232,6 +2221,7 @@ class Indexer:
                     "current": "抽出結果をDBへ反映中...",
                 }
             )
+            stored = 0
             for file_id, mtime, status, text, error in pending_writes:
                 if status in (
                     extractors.STATUS_OK,
@@ -2242,6 +2232,7 @@ class Indexer:
                         "ON CONFLICT(file_id) DO UPDATE SET text=excluded.text",
                         (file_id, text),
                     )
+                    stored += 1
                 else:
                     conn.execute("DELETE FROM contents WHERE file_id=?", (file_id,))
                 conn.execute(
@@ -2263,6 +2254,7 @@ class Indexer:
                     ),
                 )
             conn.commit()
+            extracted += stored
             pending_writes = []
 
         try:
@@ -2531,7 +2523,7 @@ class Indexer:
         if resume is not None:
             conn.execute("INSERT OR REPLACE INTO meta(key, value) VALUES(?, ?)", (resume_key, resume))
             conn.commit()
-        return processed, False, complete
+        return extracted, False, complete
 
     @staticmethod
     def _probe_executor(executor: Executor, max_bytes: int, cancel: CancelToken) -> bool:

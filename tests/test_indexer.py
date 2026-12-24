@@ -6057,6 +6057,44 @@ def test_refresh_logs_phase_timing_breakdown(workspace, caplog) -> None:
 
 
 
+@pytest.mark.parametrize("workers", [1, 2], ids=["threads", "processes"])
+def test_extracted_count_is_reported_even_if_some_files_fail(tmp_path, caplog, workers) -> None:
+    """読めないファイルが残っても、抽出できた件数を結果とログに出す（以前は 0 になった）。
+
+    読めなかったファイルと、大きすぎて読まないファイルは数えない。
+    """
+    root = tmp_path / "root"
+    root.mkdir()
+    for number in range(5):
+        (root / f"ok{number}.txt").write_text(f"本文 {number}", encoding="utf-8")
+    (root / "broken.docx").write_bytes(b"not a zip")
+    (root / "large.txt").write_bytes(b"a" * (1024 * 1024 + 1))
+    db = tmp_path / "index.sqlite"
+    settings = IndexSettings(
+        content_extensions=["txt", "docx"], extraction_workers=workers, max_file_mb=1
+    )
+
+    def run():
+        caplog.clear()
+        with caplog.at_level(logging.INFO, logger="nodivra.services.indexer"):
+            (summary,) = Indexer(db).refresh(
+                [str(root)], SearchSettings(), settings,
+                content_enabled=True, cancel=CancelToken(), on_progress=lambda _payload: None,
+            )
+        (line,) = [r.message for r in caplog.records if r.message.startswith("P6 content phase timing")]
+        return summary, line
+
+    summary, line = run()
+    assert (summary.status, summary.content_complete, summary.extracted) == ("done", False, 5)
+    assert " extracted=5 " in line
+
+    # 1 件だけ書き換えた更新では、その 1 件だけを数える（壊れたファイルは待ち時間中）。
+    (root / "ok0.txt").write_text("書き換えた本文です", encoding="utf-8")
+    summary, line = run()
+    assert (summary.content_complete, summary.extracted) == (False, 1)
+    assert " extracted=1 " in line
+
+
 # --- R7（Q-43）: 孤児削除のバッチを `(root_id, path)` 索引の順に取る ----------------------
 
 

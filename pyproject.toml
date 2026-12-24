@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "nodivra"
-version = "3.3.4"
+version = "3.3.5"
 description = "Nodivra: fast, index-optional file search GUI for Windows (PySide6 + SQLite FTS5)"
 readme = "README.md"
 license = "MIT"
