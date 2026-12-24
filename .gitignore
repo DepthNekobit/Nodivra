@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.venv/
+venv/
+
+# PyInstaller
+*.spec
+
+# Test / tooling
+.pytest_cache/
+.pytest-tmp/
+.debug-home/
+.debug-pytest/
+.debug-pytest-cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# App runtime artifacts (never commit user data)
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+log/
+config.json
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# IDE
+.idea/
+.vscode/*
+!.vscode/launch.json
+!.vscode/tasks.json
+!.vscode/settings.json
+!.vscode/extensions.json

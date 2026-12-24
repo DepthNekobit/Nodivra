@@ -1,0 +1,48 @@
+{
+  // F5 で一番上の「Nodivra をデバッグ」が動く。ほかは「実行とデバッグ」の一覧から選ぶ。
+  // 仮想環境が無い・依存が古いときは、preLaunchTask が起動前に自動で用意する。
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Nodivra をデバッグ（開発用データ）",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "nodivra",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      // 普段使いの設定・索引（%APPDATA%\\Nodivra）に触れないよう、保存先を分ける。
+      "env": { "NODIVRA_HOME": "${workspaceFolder}/.debug-home", "PYTHONUTF8": "1" },
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      // 内容抽出は子プロセスで動く。そこでもブレークポイントで止める。
+      "subProcess": true,
+      "preLaunchTask": "開発環境を準備"
+    },
+    {
+      "name": "開いているテストをデバッグ",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "pytest",
+      "args": ["${file}", "-v", "--basetemp=.debug-pytest", "-o", "cache_dir=.debug-pytest-cache"],
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "env": { "NODIVRA_HOME": "${workspaceFolder}/.debug-home", "PYTHONUTF8": "1" },
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "preLaunchTask": "開発環境を準備"
+    },
+    {
+      "name": "Nodivra をデバッグ（普段使いのデータ）",
+      "type": "debugpy",
+      "request": "launch",
+      "module": "nodivra",
+      "cwd": "${workspaceFolder}",
+      "python": "${workspaceFolder}/.venv/Scripts/python.exe",
+      "env": { "PYTHONUTF8": "1" },
+      "console": "integratedTerminal",
+      "justMyCode": true,
+      "subProcess": true,
+      "preLaunchTask": "開発環境を準備"
+    }
+  ]
+}

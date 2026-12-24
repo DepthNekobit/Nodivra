@@ -1,0 +1,42 @@
+name: Sync Release Notes from CHANGELOG
+
+# 指定したタグのGitHubリリース本文を、CHANGELOG.mdの対応する見出し
+# （## <バージョン番号>、v無し）の内容で置き換える。
+# release.yml が --generate-notes で作る自動生成の英語コミット一覧を、
+# 手動で日本語のCHANGELOG本文へ差し替えたいときに使う。
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "対象タグ（例: v3.1.0）"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Extract CHANGELOG section and edit release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+        shell: bash
+        run: |
+          VERSION="${TAG#v}"
+          awk -v ver="$VERSION" '
+            $0 ~ "^## " ver "([^0-9].*)?$" { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > /tmp/notes.md
+          if [ ! -s /tmp/notes.md ]; then
+            echo "CHANGELOG.md に '## $VERSION' の見出しが見つかりませんでした" >&2
+            exit 1
+          fi
+          echo "--- extracted notes ---"
+          cat /tmp/notes.md
+          gh release edit "$TAG" --notes-file /tmp/notes.md

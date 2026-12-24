@@ -1,0 +1,53 @@
+name: Release
+
+# バージョンタグ（v2.0.0 など）を push すると、Windows 上で onefolder ビルドし、
+# zip を GitHub Releases に添付する。利用者はビルド不要でこの zip を落として使える。
+# タグを push できない環境（CI ボット等）からは workflow_dispatch でも起動できる。
+# その場合、指定したタグが未作成なら gh release create が実行コミットに作成する。
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "リリースするタグ名（例: v2.1.0）"
+        required: true
+
+permissions:
+  contents: write  # gh release create に必要
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.version || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ".[pdf]" pyinstaller
+
+      - name: Build (onefolder)
+        run: python scripts/build_windows.py
+
+      - name: Package (zip)
+        shell: pwsh
+        run: Compress-Archive -Path dist/Nodivra -DestinationPath "Nodivra-$env:RELEASE_TAG-windows.zip"
+
+      - name: Create GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$env:RELEASE_TAG"
+          "Nodivra-$env:RELEASE_TAG-windows.zip"
+          --title "$env:RELEASE_TAG"
+          --generate-notes
+          --target "${{ github.sha }}"
